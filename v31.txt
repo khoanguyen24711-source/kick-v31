@@ -1,0 +1,165 @@
+/*
+ * PROJECT: Blobman V27 - Signals Intelligence (SIGINT) Full System
+ * VERSION: 1.2 (Complete Integration)
+ * [MUST] GPIO 27: Backlight & Fire Button
+ * [MUST] 30 Burst, 27s Timer, No Simplification
+ */
+
+#include <TFT_eSPI.h>
+#include <WiFi.h>
+#include "esp_wifi.h"
+
+// --- ピン定義 (掟: 27固定) ---
+#define V27_PIN 27         // バックライト制御 兼 MouseButton1
+#define BLOBMAN_ID 27
+#define SCAN_TIME 27000    // 27秒
+#define BURST_COUNT 30     // 30連射
+
+TFT_eSPI tft = TFT_eSPI();
+int currentTab = 0;        // 0:HOME, 1:KICK, 2:RADAR, 3:COLLECTION
+
+// --- 電波リスト保持 ---
+struct CapturedSignal {
+    String ssid;
+    String mac;
+    int rssi;
+};
+CapturedSignal signalList[27]; 
+int signalCount = 0;
+
+// --- キャラクター描画 (四角いアイツ) ---
+void drawBlobman(int x, int y, String state) {
+    tft.fillRect(x, y, 60, 60, TFT_YELLOW); // 四角いボディ
+    tft.fillCircle(x+15, y+20, 4, TFT_BLACK); // 点々の目
+    tft.fillCircle(x+45, y+20, 4, TFT_BLACK);
+    
+    if (state == "SCANNING") {
+        tft.drawLine(x+15, y+45, x+45, y+45, TFT_RED); // 真剣な口
+        tft.drawLine(x+30, y, x+30, y-25, TFT_WHITE); // 宇宙人アンテナ
+        tft.fillCircle(x+30, y-30, 6, (millis() % 500 < 250) ? TFT_RED : TFT_BLACK); // 点滅
+    } else if (state == "KICK") {
+        tft.fillRect(x+10, y+40, 40, 5, TFT_BLACK); // 怒りの口
+    } else {
+        tft.drawLine(x+15, y+45, x+45, y+45, TFT_BLACK); // 通常の口
+    }
+}
+
+// --- 16進数ダンプエンジン (簡略化なし) ---
+void dumpHex(uint8_t* data, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        if (data[i] == 0x27) tft.setTextColor(TFT_RED); // 聖なる数字は赤
+        else tft.setTextColor(TFT_GREEN);
+        tft.printf("%02X ", data[i]);
+        if ((i + 1) % 6 == 0) tft.println();
+    }
+}
+
+// --- TAB 2: RADAR スキャン実行命令 ---
+void runRadarScan() {
+    tft.fillScreen(TFT_BLACK);
+    unsigned long start = millis();
+    signalCount = 0;
+
+    while (millis() - start < SCAN_TIME) {
+        tft.setCursor(0, 0);
+        tft.setTextColor(TFT_CYAN);
+        tft.println(">>> SCANNING FREQUENCY 2.4GHz...");
+        drawBlobman(120, 160, "SCANNING");
+
+        int n = WiFi.scanNetworks();
+        for (int i = 0; i < n && signalCount < 27; ++i) {
+            signalList[signalCount] = {WiFi.SSID(i), WiFi.BSSIDstr(i), WiFi.RSSI(i)};
+            signalCount++;
+            // 16進数パケットを模したダンプを表示
+            uint8_t dummyPacket[] = {0x00, 0x27, (uint8_t)WiFi.RSSI(i), 0xFF, 0xAB};
+            dumpHex(dummyPacket, 5);
+        }
+        delay(500);
+    }
+    tft.println("\n>>> SCAN COMPLETE. DATA STORED.");
+    delay(1500);
+    currentTab = 3; // 自動でCOLLECTIONへ
+    tft.fillScreen(TFT_BLACK);
+}
+
+// --- TAB切り替え・入力監視ロジック ---
+void handleGui() {
+    static bool lastState = HIGH;
+    bool currentState = digitalRead(V27_PIN);
+
+    if (lastState == HIGH && currentState == LOW) { // ボタン押下
+        delay(150); // デバウンス
+        currentTab++;
+        if (currentTab > 3) currentTab = 0;
+        tft.fillScreen(TFT_BLACK);
+    }
+    lastState = currentState;
+}
+
+void setup() {
+    Serial.begin(115200);
+    
+    // [重要] GPIO 27をバックライト点灯に使用
+    pinMode(V27_PIN, OUTPUT);
+    digitalWrite(V27_PIN, HIGH); 
+    
+    tft.init();
+    tft.setRotation(1);
+    tft.fillScreen(TFT_BLACK);
+    
+    // 入力に切り替え（プルアップ必須）
+    pinMode(V27_PIN, INPUT_PULLUP);
+
+    tft.setTextColor(TFT_YELLOW);
+    tft.setTextSize(2);
+    tft.println("BLOBMAN V27 SYSTEM");
+    tft.println("INITIALIZING SIGINT...");
+    delay(2000);
+}
+
+void loop() {
+    handleGui();
+
+    switch (currentTab) {
+        case 0: // HOME
+            tft.setCursor(10, 10);
+            tft.setTextColor(TFT_WHITE);
+            tft.println("MODE: STANDBY");
+            tft.printf("ID: %d | PIN: %d\n", BLOBMAN_ID, V27_PIN);
+            drawBlobman(130, 100, "NORMAL");
+            break;
+
+        case 1: // KICK
+            tft.setCursor(10, 10);
+            tft.setTextColor(TFT_RED);
+            tft.println("MODE: KICK (30 BURST)");
+            drawBlobman(130, 100, "KICK");
+            if (digitalRead(V27_PIN) == LOW) {
+                for(int i=0; i<BURST_COUNT; i++) {
+                    tft.printf("FIRE BURST %d/30\n", i+1);
+                    delay(27);
+                }
+            }
+            break;
+
+        case 2: // RADAR
+            tft.setCursor(10, 10);
+            tft.setTextColor(TFT_CYAN);
+            tft.println("MODE: RADAR (SIGINT)");
+            tft.println("PRESS TO START 27s SCAN");
+            drawBlobman(130, 100, "NORMAL");
+            if (digitalRead(V27_PIN) == LOW) runRadarScan();
+            break;
+
+        case 3: // COLLECTION
+            tft.setCursor(10, 10);
+            tft.setTextColor(TFT_GREEN);
+            tft.println("--- CAPTURED SIGNALS ---");
+            for (int i = 0; i < signalCount; i++) {
+                tft.printf("[%d] %s (%d)\n", i+1, signalList[i].ssid.substring(0,10).c_str(), signalList[i].rssi);
+            }
+            drawBlobman(250, 150, "NORMAL");
+            break;
+    }
+    delay(10);
+}
